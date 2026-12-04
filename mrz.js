@@ -1,6 +1,8 @@
 // mrz.js — разбор машиночитаемой зоны (MRZ) документов ICAO 9303: TD3 (паспорт), TD2, TD1 (ID-карта).
 // Без зависимостей. Проверяет контрольные цифры и сообщает, какие поля сомнительны.
 
+export const VERSION = '5';
+
 const W = [7, 3, 1];
 const val = (c) => (c === '<' ? 0 : c >= '0' && c <= '9' ? +c : c.charCodeAt(0) - 55);
 const checkDigit = (s) => [...s].reduce((a, c, i) => a + val(c) * W[i % 3], 0) % 10;
@@ -140,6 +142,7 @@ export function parseMRZ(text) {
   const checks = r.checks;
   return {
     format: type,
+    lines: l,
     fields: {
       surname,
       given_names: given,
