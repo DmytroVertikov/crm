@@ -1,7 +1,7 @@
 // mrz.js — разбор машиночитаемой зоны (MRZ) документов ICAO 9303: TD3 (паспорт), TD2, TD1 (ID-карта).
 // Без зависимостей. Проверяет контрольные цифры и сообщает, какие поля сомнительны.
 
-export const VERSION = '5';
+export const VERSION = '6';
 
 const W = [7, 3, 1];
 const val = (c) => (c === '<' ? 0 : c >= '0' && c <= '9' ? +c : c.charCodeAt(0) - 55);
@@ -15,6 +15,21 @@ const alpha = (s) => [...s].map((c) => TO_ALPHA[c] ?? c).join('');
 
 const fit = (s, n) => (s.length >= n ? s.slice(0, n) : s.padEnd(n, '<'));
 
+// Если OCR потерял или добавил символы, выравниваем длину за счёт самой длинной серии "<"
+// (заполнитель), чтобы поля с фиксированными позициями не сдвигались.
+function fixLen(s, n) {
+  if (s.length === n) return s;
+  let best = { i: -1, len: 0 };
+  const re = /<+/g;
+  let m;
+  while ((m = re.exec(s))) if (m[0].length > best.len) best = { i: m.index, len: m[0].length };
+  const d = n - s.length;
+  if (best.len >= 4 && best.len + d >= 2) {
+    return s.slice(0, best.i) + '<'.repeat(best.len + d) + s.slice(best.i + best.len);
+  }
+  return fit(s, n);
+}
+
 function cleanLines(text) {
   return text
     .toUpperCase()
@@ -25,15 +40,16 @@ function cleanLines(text) {
 
 // Ищем подходящий набор строк: 3x30 (TD1), 2x36 (TD2), 2x44 (TD3)
 function pickLines(lines) {
-  const near = (l, n) => Math.abs(l.length - n) <= 3;
+  const near = (l, n, tol = 3) => Math.abs(l.length - n) <= tol;
+  // TD3: в первой строке OCR часто добавляет мусор после имён, поэтому допуск шире
   for (let i = lines.length - 2; i >= 0; i--) {
-    if (near(lines[i], 44) && near(lines[i + 1], 44)) return { type: 'TD3', l: [fit(lines[i], 44), fit(lines[i + 1], 44)] };
+    if (near(lines[i], 44, 10) && near(lines[i + 1], 44, 4)) return { type: 'TD3', l: [fixLen(lines[i], 44), fixLen(lines[i + 1], 44)] };
   }
   for (let i = lines.length - 3; i >= 0; i--) {
-    if ([0, 1, 2].every((k) => near(lines[i + k], 30))) return { type: 'TD1', l: [0, 1, 2].map((k) => fit(lines[i + k], 30)) };
+    if ([0, 1, 2].every((k) => near(lines[i + k], 30))) return { type: 'TD1', l: [0, 1, 2].map((k) => fixLen(lines[i + k], 30)) };
   }
   for (let i = lines.length - 2; i >= 0; i--) {
-    if (near(lines[i], 36) && near(lines[i + 1], 36)) return { type: 'TD2', l: [fit(lines[i], 36), fit(lines[i + 1], 36)] };
+    if (near(lines[i], 36, 5) && near(lines[i + 1], 36, 3)) return { type: 'TD2', l: [fixLen(lines[i], 36), fixLen(lines[i + 1], 36)] };
   }
   return null;
 }
@@ -79,7 +95,11 @@ function parseNames(raw) {
   if (unreliable) guessed = true;
   given = tokens.join(' ');
   if (!given) guessed = true;
-  return { surname: f(sur || ''), given, guessed, altSurname };
+  const surTokens = (sur || '').split('<').filter(Boolean);
+  const surBefore = surTokens.join('<');
+  while (surTokens.length > 1 && /^[KCLX]$/.test(surTokens[surTokens.length - 1])) surTokens.pop();
+  if (surTokens.join('<') !== surBefore) guessed = true;
+  return { surname: surTokens.join(' '), given, guessed, altSurname };
 }
 
 // Форматы номеров документа по странам. A = буква, 9 = цифра. Контрольная цифра
