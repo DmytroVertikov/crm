@@ -1,7 +1,7 @@
 // mrz.js — разбор машиночитаемой зоны (MRZ) документов ICAO 9303: TD3 (паспорт), TD2, TD1 (ID-карта).
 // Без зависимостей. Проверяет контрольные цифры и сообщает, какие поля сомнительны.
 
-export const VERSION = '6';
+export const VERSION = '7';
 
 const W = [7, 3, 1];
 const val = (c) => (c === '<' ? 0 : c >= '0' && c <= '9' ? +c : c.charCodeAt(0) - 55);
@@ -39,11 +39,22 @@ function cleanLines(text) {
 }
 
 // Ищем подходящий набор строк: 3x30 (TD1), 2x36 (TD2), 2x44 (TD3)
+// Вторая строка TD3: первые 28 символов (номер, гражданство, даты, пол) надёжны, а хвост
+// (необязательное поле и контрольные цифры) OCR часто превращает в кашу из K/L/<.
+// Если в хвосте нет ничего, кроме таких символов, считаем личный номер пустым.
+function fixTD3Line2(s) {
+  if (s.length < 30) return fixLen(s, 44);
+  const body = s.slice(28, -1);
+  if (/^[<KCLXS]*$/.test(body)) return s.slice(0, 28) + '<'.repeat(15) + s[s.length - 1];
+  return fixLen(s, 44);
+}
+
 function pickLines(lines) {
   const near = (l, n, tol = 3) => Math.abs(l.length - n) <= tol;
   // TD3: в первой строке OCR часто добавляет мусор после имён, поэтому допуск шире
   for (let i = lines.length - 2; i >= 0; i--) {
-    if (near(lines[i], 44, 10) && near(lines[i + 1], 44, 4)) return { type: 'TD3', l: [fixLen(lines[i], 44), fixLen(lines[i + 1], 44)] };
+    const inRange = (l) => l.length >= 41 && l.length <= 56;
+    if (inRange(lines[i]) && inRange(lines[i + 1])) return { type: 'TD3', l: [fixLen(lines[i], 44), fixTD3Line2(lines[i + 1])] };
   }
   for (let i = lines.length - 3; i >= 0; i--) {
     if ([0, 1, 2].every((k) => near(lines[i + k], 30))) return { type: 'TD1', l: [0, 1, 2].map((k) => fixLen(lines[i + k], 30)) };
@@ -184,4 +195,34 @@ export function parseMRZ(text) {
     hints: altSurname ? { surname: altSurname } : {},
     allValid: Object.values(checks).every(Boolean),
   };
+}
+
+// Подтверждение имён по визуальной зоне: в тексте, распознанном со всего снимка, латинские
+// фамилия и имя обычно встречаются отдельным словом. Если слово из MRZ там не найдено, а
+// вариант без лишней буквы в начале или в конце найден, берём его (так отсеиваются
+// «призрачные» K, S, L на месте "<").
+export function confirmNames(res, visualText) {
+  if (!res) return res;
+  const vt = visualText.toUpperCase().split(/\r?\n/).filter((l) => !l.includes('<')).join('\n');
+  const has = (w) => w.length >= 3 && new RegExp('(^|[^A-Z0-9])' + w + '([^A-Z0-9]|$)').test(vt);
+  for (const f of ['surname', 'given_names']) {
+    const toks = (res.fields[f] || '').split(' ').filter(Boolean);
+    if (!toks.length) continue;
+    let allConfirmed = true;
+    const out = toks.map((t) => {
+      if (has(t)) return t;
+      const cands = [];
+      if (/^[KCLXS]/.test(t)) cands.push(t.slice(1));
+      if (/[SKCLXE]$/.test(t)) cands.push(t.slice(0, -1));
+      if (/^[KCLXS]/.test(t) && /[SKCLXE]$/.test(t)) cands.push(t.slice(1, -1));
+      const hit = cands.find(has);
+      if (hit) return hit;
+      allConfirmed = false;
+      return t;
+    });
+    res.fields[f] = out.join(' ');
+    if (allConfirmed) res.suspect[f] = false;
+  }
+  if (!res.suspect.surname && res.hints) delete res.hints.surname;
+  return res;
 }
