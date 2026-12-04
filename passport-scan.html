@@ -45,7 +45,7 @@
 
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 <script type="module">
-import * as MRZ from './mrz.js?v=5';   // ?v=5 сбрасывает кеш браузера и GitHub Pages
+import * as MRZ from './mrz.js?v=6';   // ?v=6 сбрасывает кеш браузера и GitHub Pages
 const parseMRZ = MRZ.parseMRZ;
 
 const $ = (id) => document.getElementById(id);
@@ -91,13 +91,16 @@ async function getWorker() {
   return worker;
 }
 
+const attempts = [];
 async function recognize(img) {
   const w = await getWorker();
   let best = null;
+  attempts.length = 0;
   // 1) нижняя треть (где обычно MRZ), 2) нижняя половина, 3) всё изображение
-  for (const crop of [0.3, 0.5, 0]) {
+  for (const crop of [0.2, 0.3, 0.5, 0]) {
     status('Распознаю…');
     const { data } = await w.recognize(prepare(img, crop));
+    attempts.push('— фрагмент ' + (crop || 'целиком') + ' —\n' + data.text.trim());
     const res = parseMRZ(data.text);
     if (res && res.allValid) return res;
     if (res && (!best || Object.values(res.suspect).filter(Boolean).length < Object.values(best.suspect).filter(Boolean).length)) best = res;
@@ -134,7 +137,7 @@ $('scan').addEventListener('change', async (e) => {
     img.src = url;
     await img.decode();
     const res = await recognize(img);
-    if (!res) { status('Не нашёл строки MRZ. Попробуйте снимок ровнее и чётче, либо введите данные вручную.'); return; }
+    if (!res) { $('raw').textContent = attempts.join('\n\n'); $('raw').parentElement.open = true; status('Не нашёл строки MRZ. Попробуйте снимок ровнее и чётче, либо введите данные вручную.'); return; }
     fill(res);
     status(res.allValid ? 'Все контрольные цифры совпали. Проверьте данные и сохраните.'
                         : 'Часть полей не прошла проверку (подсвечены). Сверьте с документом.', res.allValid);
