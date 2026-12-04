@@ -45,8 +45,9 @@
 
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 <script type="module">
-import * as MRZ from './mrz.js?v=6';   // ?v=6 сбрасывает кеш браузера и GitHub Pages
+import * as MRZ from './mrz.js?v=7';   // ?v=7 сбрасывает кеш браузера и GitHub Pages
 const parseMRZ = MRZ.parseMRZ;
+const confirmNames = MRZ.confirmNames || ((r) => r);
 
 const $ = (id) => document.getElementById(id);
 const FIELDS = ['surname','given_names','doc_number','nationality','birth_date','expiry_date','sex'];
@@ -92,18 +93,30 @@ async function getWorker() {
 }
 
 const attempts = [];
+const nSuspect = (r) => Object.values(r.suspect).filter(Boolean).length;
+
 async function recognize(img) {
   const w = await getWorker();
-  let best = null;
   attempts.length = 0;
-  // 1) нижняя треть (где обычно MRZ), 2) нижняя половина, 3) всё изображение
-  for (const crop of [0.2, 0.3, 0.5, 0]) {
+  const done = new Set();
+  const run = async (crop) => {
     status('Распознаю…');
     const { data } = await w.recognize(prepare(img, crop));
+    done.add(crop);
     attempts.push('— фрагмент ' + (crop || 'целиком') + ' —\n' + data.text.trim());
-    const res = parseMRZ(data.text);
-    if (res && res.allValid) return res;
-    if (res && (!best || Object.values(res.suspect).filter(Boolean).length < Object.values(best.suspect).filter(Boolean).length)) best = res;
+    return data.text;
+  };
+  let best = null;
+  // нижние 20%, 30%, 50% кадра (где обычно MRZ), потом весь снимок
+  for (const crop of [0.2, 0.3, 0.5, 0]) {
+    const res = parseMRZ(await run(crop));
+    if (res && res.allValid) { best = res; break; }
+    if (res && (!best || nSuspect(res) < nSuspect(best))) best = res;
+  }
+  if (best) {
+    // Имена в MRZ ненадёжны (нет контрольной цифры), поэтому сверяем их с визуальной зоной
+    if ((best.suspect.surname || best.suspect.given_names) && !done.has(0)) await run(0);
+    confirmNames(best, attempts.join('\n'));
   }
   return best;
 }
