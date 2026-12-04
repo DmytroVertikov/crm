@@ -36,10 +36,36 @@ function pickLines(lines) {
   return null;
 }
 
-function parseNames(s) {
-  const [sur, ...rest] = s.replace(/<+$/, '').split('<<');
+// Tesseract часто путает заполнитель "<" с K, C, L и теряет двойной разделитель "<<".
+function parseNames(raw) {
+  let s = raw;
+  let guessed = false;
+  const trimmed = s.replace(/(?:[<KCL]{4,}|(.)\1{3,})$/, '');
+  if (trimmed !== s.replace(/<+$/, '')) guessed = true;
+  s = trimmed.replace(/<+$/, '');
   const f = (x) => x.replace(/</g, ' ').trim();
-  return { surname: f(sur || ''), given: f(rest.join(' ')) };
+  let parts = s.split('<<');
+  if (parts.length < 2) {
+    // разделитель потерян: считаем им первый одиночный "<"
+    const i = s.indexOf('<');
+    if (i > 0) { parts = [s.slice(0, i), s.slice(i + 1)]; guessed = true; }
+    else { parts = [s, '']; guessed = true; }
+  }
+  const [sur, ...rest] = parts;
+  const given = f(rest.join(' '));
+  if (!given) guessed = true;
+  return { surname: f(sur || ''), given, guessed };
+}
+
+// Форматы номеров документа по странам. A = буква, 9 = цифра. Контрольная цифра
+// не различает пары вроде 6/G, 0/A, 1/B (значения отличаются на 10), поэтому формат помогает.
+const DOC_PATTERNS = { UKR: { P: 'AA999999' } };
+function normDoc(raw, issuer, docType) {
+  const pat = DOC_PATTERNS[issuer]?.[docType[0]];
+  const s = raw.replace(/<+$/, '');
+  if (!pat || s.length !== pat.length) return raw;
+  const out = [...s].map((c, i) => (pat[i] === 'A' ? alpha(c) : pat[i] === '9' ? num(c) : c)).join('');
+  return out.padEnd(raw.length, '<');
 }
 
 function isoDate(yymmdd, kind) {
@@ -58,9 +84,9 @@ export function parseMRZ(text) {
   let r; // сырые куски + проверки
   if (type === 'TD3' || type === 'TD2') {
     const a = l[0], b = l[1];
-    const doc = b.slice(0, 9), dob = num(b.slice(13, 19)), exp = num(b.slice(21, 27));
+    const doc = normDoc(b.slice(0, 9), alpha(b.slice(10, 13)), a.slice(0, 2)), dob = num(b.slice(13, 19)), exp = num(b.slice(21, 27));
     const compEnd = type === 'TD3' ? 43 : 35;
-    const composite = b.slice(0, 10) + num(b.slice(13, 20)) + num(b.slice(21, 28)) + b.slice(28, compEnd);
+    const composite = doc + b[9] + num(b.slice(13, 20)) + num(b.slice(21, 28)) + b.slice(28, compEnd);
     r = {
       docType: a.slice(0, 2), issuer: alpha(a.slice(2, 5)), names: a.slice(5),
       docNo: doc, nationality: alpha(b.slice(10, 13)), dob, sex: alpha(b[20]), exp,
@@ -73,8 +99,8 @@ export function parseMRZ(text) {
     };
   } else {
     const [a, b, c] = l;
-    const doc = a.slice(5, 14), dob = num(b.slice(0, 6)), exp = num(b.slice(8, 14));
-    const composite = a.slice(5, 30) + num(b.slice(0, 7)) + num(b.slice(8, 15)) + b.slice(18, 29);
+    const doc = normDoc(a.slice(5, 14), alpha(a.slice(2, 5)), a.slice(0, 2)), dob = num(b.slice(0, 6)), exp = num(b.slice(8, 14));
+    const composite = doc + a.slice(14, 30) + num(b.slice(0, 7)) + num(b.slice(8, 15)) + b.slice(18, 29);
     r = {
       docType: a.slice(0, 2), issuer: alpha(a.slice(2, 5)), names: c,
       docNo: doc, nationality: alpha(b.slice(15, 18)), dob, sex: alpha(b[7]), exp,
@@ -86,7 +112,7 @@ export function parseMRZ(text) {
       },
     };
   }
-  const { surname, given } = parseNames(alpha(r.names));
+  const { surname, given, guessed } = parseNames(alpha(r.names));
   const sex = r.sex === 'M' || r.sex === 'F' ? r.sex : 'X';
   const checks = r.checks;
   return {
@@ -101,8 +127,10 @@ export function parseMRZ(text) {
       sex,
       expiry_date: isoDate(r.exp, 'exp'),
     },
-    // какие поля НЕ прошли контрольную цифру (имена контрольной цифры не имеют)
+    // поля, которым нельзя доверять: не прошла контрольная цифра, либо имя пришлось «чинить» эвристикой
     suspect: {
+      surname: guessed,
+      given_names: guessed,
       doc_number: !checks.docNo,
       birth_date: !checks.dob,
       expiry_date: !checks.exp,
