@@ -36,25 +36,48 @@ function pickLines(lines) {
   return null;
 }
 
-// Tesseract часто путает заполнитель "<" с K, C, L и теряет двойной разделитель "<<".
+// Tesseract часто путает заполнитель "<" с K, C, L, X и теряет двойной разделитель "<<".
 function parseNames(raw) {
   let s = raw;
   let guessed = false;
-  const trimmed = s.replace(/(?:[<KCL]{4,}|(.)\1{3,})$/, '');
-  if (trimmed !== s.replace(/<+$/, '')) guessed = true;
-  s = trimmed.replace(/<+$/, '');
+  let altSurname = '';
+  // 1) отрезаем хвост-заполнитель; если в нём есть буквы, значит OCR ему не доверять
+  const m = s.match(/(?:[<KCL]{4,}|(.)\1{3,})$/);
+  let unreliable = false;
+  if (m) { unreliable = /[^<]/.test(m[0]); s = s.slice(0, m.index); }
+  s = s.replace(/<+$/, '');
   const f = (x) => x.replace(/</g, ' ').trim();
-  let parts = s.split('<<');
-  if (parts.length < 2) {
+
+  // 2) делим на фамилию и имена по "<<"; всё, что после имён, игнорируем
+  let sur, given;
+  const parts = s.split('<<');
+  if (parts.length >= 2) {
+    sur = parts[0];
+    given = parts[1];
+  } else {
     // разделитель потерян: считаем им первый одиночный "<"
+    guessed = true;
     const i = s.indexOf('<');
-    if (i > 0) { parts = [s.slice(0, i), s.slice(i + 1)]; guessed = true; }
-    else { parts = [s, '']; guessed = true; }
+    if (i > 0) {
+      sur = s.slice(0, i); given = s.slice(i + 1);
+      // одно из двух "<" разделителя могло прочитаться буквой и прилипнуть к фамилии
+      if (/[SKCLE]$/.test(sur) && sur.length > 3) altSurname = sur.slice(0, -1);
+    } else { sur = s; given = ''; }
   }
-  const [sur, ...rest] = parts;
-  const given = f(rest.join(' '));
+
+  // 3) чистим хвост имён от «призраков» заполнителя (одиночные X/K/C/L, лишний X на конце)
+  let tokens = given.split('<').filter(Boolean);
+  const before = tokens.join('<');
+  while (tokens.length > 1 && /^[KCLX]+$/.test(tokens[tokens.length - 1])) tokens.pop();
+  if (unreliable && tokens.length) {
+    const last = tokens.length - 1;
+    tokens[last] = tokens[last].replace(/X$/, '') || tokens[last];
+  }
+  if (tokens.join('<') !== before) guessed = true;
+  if (unreliable) guessed = true;
+  given = tokens.join(' ');
   if (!given) guessed = true;
-  return { surname: f(sur || ''), given, guessed };
+  return { surname: f(sur || ''), given, guessed, altSurname };
 }
 
 // Форматы номеров документа по странам. A = буква, 9 = цифра. Контрольная цифра
@@ -112,7 +135,7 @@ export function parseMRZ(text) {
       },
     };
   }
-  const { surname, given, guessed } = parseNames(alpha(r.names));
+  const { surname, given, guessed, altSurname } = parseNames(alpha(r.names));
   const sex = r.sex === 'M' || r.sex === 'F' ? r.sex : 'X';
   const checks = r.checks;
   return {
@@ -135,6 +158,7 @@ export function parseMRZ(text) {
       birth_date: !checks.dob,
       expiry_date: !checks.exp,
     },
+    hints: altSurname ? { surname: altSurname } : {},
     allValid: Object.values(checks).every(Boolean),
   };
 }
